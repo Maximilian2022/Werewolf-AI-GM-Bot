@@ -10,6 +10,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as util from 'node:util';
 import * as zlib from 'node:zlib';
 import { execSync } from 'node:child_process';
 
@@ -38,10 +39,18 @@ export class LogRotator {
   private currentLineCount: number = 0;
   private fd: number | null = null;
   private isRotating: boolean = false;
+  private isWriting: boolean = false;
   private hasZstd: boolean = false;
 
   private origStdoutWrite: ((chunk: any, ...args: any[]) => boolean) | null = null;
   private origStderrWrite: ((chunk: any, ...args: any[]) => boolean) | null = null;
+  private origConsole: {
+    log?: typeof console.log;
+    info?: typeof console.info;
+    warn?: typeof console.warn;
+    error?: typeof console.error;
+    debug?: typeof console.debug;
+  } | null = null;
 
   private constructor(options: LogRotatorOptions = {}) {
     this.logDir = options.logDir || path.join(process.cwd(), 'logs');
@@ -127,8 +136,13 @@ export class LogRotator {
     try {
       this.fd = fs.openSync(this.activeFile, 'a');
     } catch (err) {
-      console.error('LogRotator: failed to open active file', err);
+      this.internalError('LogRotator: failed to open active file', err);
     }
+  }
+
+  private internalError(message: string, err?: unknown): void {
+    const fn = this.origConsole?.error ?? console.error;
+    fn(message, err);
   }
 
   private countLines(filePath: string): number {
@@ -149,7 +163,8 @@ export class LogRotator {
    * ログテキストの書き込み（行数・日付チェック付き）
    */
   public write(text: string): void {
-    if (this.isRotating) return;
+    if (this.isRotating || this.isWriting) return;
+    this.isWriting = true;
 
     try {
       const today = this.getTodayDateString();
@@ -183,6 +198,8 @@ export class LogRotator {
       }
     } catch {
       // ログ出力エラーによるメインプロセスの停止を防止
+    } finally {
+      this.isWriting = false;
     }
   }
 
@@ -216,7 +233,7 @@ export class LogRotator {
       // ファイルディスクリプタを再オープン
       this.fd = fs.openSync(this.activeFile, 'a');
     } catch (err) {
-      console.error('LogRotator: rotation to archive error', err);
+      this.internalError('LogRotator: rotation to archive error', err);
     } finally {
       this.isRotating = false;
       // ② Archive容量超過で圧縮世代交代をチェック
@@ -268,7 +285,7 @@ export class LogRotator {
       // 圧縮完了後、Archiveファイルをサイズ0に切り詰め
       fs.truncateSync(this.archiveFile, 0);
     } catch (err) {
-      console.error('LogRotator: archive compression error', err);
+      this.internalError('LogRotator: archive compression error', err);
     }
   }
 
@@ -304,6 +321,33 @@ export class LogRotator {
       } catch {}
       return this.origStderrWrite!(chunk, ...args);
     };
+
+    // Bun 環境では console.* が process.stdout/stderr.write を経由しないため別途フックする
+    // （Node.js 環境では二重出力になるためフックしない）
+    if (typeof (globalThis as any).Bun !== 'undefined' && !this.origConsole) {
+      this.origConsole = {
+        log: console.log.bind(console),
+        info: console.info.bind(console),
+        warn: console.warn.bind(console),
+        error: console.error.bind(console),
+        debug: console.debug.bind(console),
+      };
+
+      const wrapConsole = (orig: (...args: any[]) => void) => {
+        return (...args: any[]): void => {
+          try {
+            this.write(`${util.format(...args)}\n`);
+          } catch {}
+          orig(...args);
+        };
+      };
+
+      console.log = wrapConsole(this.origConsole.log!);
+      console.info = wrapConsole(this.origConsole.info!);
+      console.warn = wrapConsole(this.origConsole.warn!);
+      console.error = wrapConsole(this.origConsole.error!);
+      console.debug = wrapConsole(this.origConsole.debug!);
+    }
   }
 
   /**
@@ -321,6 +365,14 @@ export class LogRotator {
     if (this.origStderrWrite) {
       process.stderr.write = this.origStderrWrite;
       this.origStderrWrite = null;
+    }
+    if (this.origConsole) {
+      if (this.origConsole.log) console.log = this.origConsole.log;
+      if (this.origConsole.info) console.info = this.origConsole.info;
+      if (this.origConsole.warn) console.warn = this.origConsole.warn;
+      if (this.origConsole.error) console.error = this.origConsole.error;
+      if (this.origConsole.debug) console.debug = this.origConsole.debug;
+      this.origConsole = null;
     }
   }
 

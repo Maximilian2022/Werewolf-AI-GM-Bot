@@ -54,7 +54,7 @@ COPY --from=builder /app/dist ./dist
 COPY public/ ./public/
 
 # Bun ランタイムを取り込み（ハイブリッド運用・高速実行）
-COPY --from=oven/bun:latest /usr/local/bin/bun /usr/local/bin/bun
+COPY --from=oven/bun:1.5.0 /usr/local/bin/bun /usr/local/bin/bun
 
 # Stateファイルや録音データ（OGG/TTS）を保存するディレクトリを作成
 RUN mkdir -p /app/data

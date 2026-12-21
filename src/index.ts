@@ -3,8 +3,14 @@
  * メインエントリーポイント（完全版：自動お掃除＆プルダウン設定対応）
  */
 import { Client, GatewayIntentBits, REST, Routes, MessageFlags} from 'discord.js';
+import * as dns from 'node:dns';
 import * as dotenv from 'dotenv';
 import { LogRotator } from './utils/LogRotator.js';
+
+// Bun は NODE_OPTIONS=--dns-result-order=ipv4first を無視するためコード側で明示設定
+if (typeof dns.setDefaultResultOrder === 'function') {
+  dns.setDefaultResultOrder('ipv4first');
+}
 
 // 2段階ログローテーション機構の初期化 (Active:1,000行 -> Archive:100MB -> zstd/gzip圧縮10世代 & StdStreamTee)
 LogRotator.init();
@@ -235,7 +241,14 @@ function generateEnvironmentReport(): string {
     
     // 1. Node.js と NPM のバージョンを取得
     report += '【System Environment】\n';
+    const bunVersion = (globalThis as any).Bun?.version;
+    if (bunVersion) {
+      report += `- Bun     : v${bunVersion}\n`;
+    }
     report += `- Node.js : ${process.version}\n`;
+    if (typeof dns.getDefaultResultOrder === 'function') {
+      report += `- DNS     : ${dns.getDefaultResultOrder()}\n`;
+    }
     try {
       // コンテナ内のnpmバージョンをコマンドで直接取得
       const npmVersion = execSync('npm -v').toString().trim();
@@ -350,11 +363,13 @@ async function bootstrap() {
 // ===============================================
 process.on('SIGTERM', () => {
   Logger.info('System', '🛑 SIGTERMシグナルを受信しました。プロファイルを保存して終了します...');
+  LogRotator.getInstance().close();
   process.exit(0); // 正常終了することで、.cpuprofile が安全に書き出されます
 });
 
 process.on('SIGINT', () => {
   Logger.info('System', '🛑 SIGINTシグナルを受信しました。プロファイルを保存して終了します...');
+  LogRotator.getInstance().close();
   process.exit(0);
 });
 // 実行
